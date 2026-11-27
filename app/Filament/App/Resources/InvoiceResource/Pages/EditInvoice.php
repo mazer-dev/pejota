@@ -2,6 +2,7 @@
 
 namespace App\Filament\App\Resources\InvoiceResource\Pages;
 
+use App\Contracts\InvoiceSettlementPolicy;
 use App\Enums\CompanySettingsEnum;
 use App\Enums\TimesheetGrouping;
 use App\Filament\App\Resources\InvoiceResource;
@@ -30,7 +31,15 @@ class EditInvoice extends EditRecord
     {
         return [
             ViewAction::make(),
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->before(function (DeleteAction $action): void {
+                    $refusal = app(InvoiceSettlementPolicy::class)->deletionRefusal($this->record);
+
+                    if ($refusal !== null) {
+                        Notification::make()->danger()->title($refusal)->send();
+                        $action->halt();
+                    }
+                }),
             Action::make('addSessions')
                 ->label(__('Add items from work sessions'))
                 ->icon('heroicon-o-clock')

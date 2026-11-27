@@ -2,6 +2,7 @@
 
 namespace App\Filament\App\Resources;
 
+use App\Contracts\InvoiceSettlementPolicy;
 use App\Enums\CompanySettingsEnum;
 use App\Enums\FeatureEnum;
 use App\Enums\InvoiceStatusEnum;
@@ -35,6 +36,7 @@ use Filament\Actions\BulkActionGroup;
 use Filament\Actions\DeleteBulkAction;
 use Filament\Actions\EditAction;
 use Filament\Actions\ViewAction;
+use Filament\Facades\Filament;
 use Filament\Forms\Components\DatePicker;
 use Filament\Forms\Components\FileUpload;
 use Filament\Forms\Components\Placeholder;
@@ -61,6 +63,7 @@ use Filament\Tables\Columns\TextColumn;
 use Filament\Tables\Filters\SelectFilter;
 use Filament\Tables\Grouping\Group;
 use Filament\Tables\Table;
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Database\Query\Builder as QueryBuilder;
 use Illuminate\Support\Number;
 use Illuminate\Support\Str;
@@ -99,7 +102,7 @@ class InvoiceResource extends Resource
                         ->dehydrated(false)
                         ->default(fn () => CompanySettingsEnum::DOCS_INVOICE_NUMBER_LAST->peekNextDocNumberFormated()),
                     Select::make('status')
-                        ->options(InvoiceStatusEnum::class)
+                        ->options(fn (?Invoice $record): array => self::statusOptions($record))
                         ->default(fn () => InvoiceStatusEnum::DRAFT)
                         ->required()
                         ->live()
@@ -116,6 +119,7 @@ class InvoiceResource extends Resource
                         ->translateLabel()
                         ->date()
                         ->live()
+                        ->hidden(fn (): bool => self::managesSettlement())
                         ->required(fn (Get $get) => self::statusValue($get('status')) === InvoiceStatusEnum::PAID->value),
                     Select::make('client_id')
                         ->translateLabel()
@@ -458,7 +462,19 @@ class InvoiceResource extends Resource
             ])
             ->toolbarActions([
                 BulkActionGroup::make([
-                    DeleteBulkAction::make(),
+                    DeleteBulkAction::make()
+                        ->before(function (DeleteBulkAction $action, Collection $records): void {
+                            $policy = app(InvoiceSettlementPolicy::class);
+
+                            foreach ($records as $record) {
+                                $refusal = $policy->deletionRefusal($record);
+
+                                if ($refusal !== null) {
+                                    Notification::make()->danger()->title($refusal)->send();
+                                    $action->halt();
+                                }
+                            }
+                        }),
                 ]),
             ]);
     }
@@ -575,7 +591,7 @@ class InvoiceResource extends Resource
         return [
             ToggleButtons::make('status')
                 ->translateLabel()
-                ->options(InvoiceStatusEnum::class)
+                ->options(fn (Invoice $record): array => self::statusOptions($record))
                 ->inline()
                 ->required()
                 ->live()
@@ -624,6 +640,7 @@ class InvoiceResource extends Resource
                     ->date()
                     ->live()
                     ->dehydrated()
+                    ->hidden(fn (): bool => self::managesSettlement())
                     ->disabled(fn (Get $get): bool => self::isUnpaidStatus($get('status')))
                     ->afterStateUpdated(function (Invoice $record, Set $set, Get $get, $state): void {
                         if (self::statusValue($get('status')) === InvoiceStatusEnum::PAID->value && self::isForeignInvoice($record)) {
@@ -639,6 +656,7 @@ class InvoiceResource extends Resource
                     ->minValue(0)
                     ->step('any')
                     ->live(onBlur: true)
+                    ->hidden(fn (): bool => self::managesSettlement())
                     ->visible(fn (Invoice $record, Get $get): bool => self::statusValue($get('status')) === InvoiceStatusEnum::PAID->value && self::isForeignInvoice($record))
                     ->required(fn (Invoice $record, Get $get): bool => self::statusValue($get('status')) === InvoiceStatusEnum::PAID->value && self::isForeignInvoice($record))
                     ->helperText(__('Freezes the base-currency value received for this invoice.')),
@@ -652,6 +670,13 @@ class InvoiceResource extends Resource
     private static function saveChangeStatus(Invoice $record, array $data): void
     {
         $status = self::statusValue($data['status']);
+
+        if (self::managesSettlement()) {
+            $record->update(['status' => $status]);
+
+            return;
+        }
+
         $paymentDate = $data['payment_date'] ?? null;
 
         if (self::isUnpaidStatus($status)) {
@@ -788,6 +813,30 @@ class InvoiceResource extends Resource
         } catch (MissingExchangeRateException) {
             return null;
         }
+    }
+
+    /**
+     * Status atual da fatura mais os que a política libera à mão, na ordem do enum.
+     *
+     * @return array<string, string>
+     */
+    private static function statusOptions(?Invoice $record): array
+    {
+        $allowed = app(InvoiceSettlementPolicy::class)->manualStatuses(Filament::getTenant(), $record);
+
+        if ($record?->status !== null) {
+            $allowed[] = $record->status;
+        }
+
+        return collect(InvoiceStatusEnum::cases())
+            ->filter(fn (InvoiceStatusEnum $status): bool => in_array($status, $allowed, true))
+            ->mapWithKeys(fn (InvoiceStatusEnum $status): array => [$status->value => $status->getLabel()])
+            ->all();
+    }
+
+    private static function managesSettlement(): bool
+    {
+        return app(InvoiceSettlementPolicy::class)->managesSettlement(Filament::getTenant());
     }
 
     private static function statusValue(InvoiceStatusEnum|string|null $status): ?string

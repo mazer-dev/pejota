@@ -2,6 +2,7 @@
 
 namespace Tests\Feature;
 
+use App\Contracts\InvoiceSettlementPolicy;
 use App\Enums\CompanySettingsEnum;
 use App\Enums\InvoiceStatusEnum;
 use App\Filament\App\Resources\InvoiceResource\Pages\ListInvoices;
@@ -12,6 +13,7 @@ use App\Models\Company;
 use App\Models\ExchangeRate;
 use App\Models\Invoice;
 use App\Models\User;
+use App\Services\NullInvoiceSettlementPolicy;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 use Illuminate\Support\Number;
 use Livewire\Livewire;
@@ -31,6 +33,12 @@ class InvoiceChangeStatusActionTest extends TestCase
     protected function setUp(): void
     {
         parent::setUp();
+
+        /**
+         * Este arquivo prova o comportamento do core e roda nas duas distribuições; no
+         * cloud, a política religada recusaria `PAID`.
+         */
+        $this->app->bind(InvoiceSettlementPolicy::class, NullInvoiceSettlementPolicy::class);
 
         $this->user = User::factory()->create();
         $this->company = $this->actingInCompany($this->user);
